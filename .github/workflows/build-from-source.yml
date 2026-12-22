@@ -1,0 +1,43 @@
+name: build-from-source
+
+# 说明：这层只做「调度」，实际构建逻辑在 build-ipa.yml（可复用 workflow）。
+# 原因：macos-latest 指向 M1(arm64)，GitHub 该池长期容量不足，job 常抢不到机器并报
+#   "The job was not acquired by Runner of type hosted"。
+# 对策：主 job 走 Intel 独立池（macos-15-intel，4核14GB，与 arm64 池互补），
+#       抢不到时才降级到 macos-latest(arm64) 兜底一次。
+# 注意：Intel / arm64 的差异对「编译 + 打包未签名 IPA」无影响；产物始终是 arm64 iOS 包（-sdk iphoneos）。
+
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_id:
+        description: 'Bundle ID（默认按官方约定 com.hanlinzhou.SameDeviceCarPlayPoC）'
+        required: false
+        default: 'com.hanlinzhou.SameDeviceCarPlayPoC'
+      skip_patches:
+        description: '跳过所有补丁（用来验证原始源码能否编译，排障用）'
+        type: boolean
+        required: false
+        default: false
+
+jobs:
+  build:
+    # 主通道：Intel 池。若 macos-15-intel 也排队，可换 macos-26-intel。
+    uses: ./.github/workflows/build-ipa.yml
+    with:
+      runs_on: macos-15-intel
+      bundle_id: ${{ inputs.bundle_id }}
+      skip_patches: ${{ inputs.skip_patches }}
+    secrets: inherit
+
+  build-fallback:
+    # 兜底：仅在「主 job 没抢到 runner（一个步骤都没跑）」时才跑一次 arm64。
+    # 若主 job 真的跑过步骤（runner_ok=true）后编译失败，不重复烧 90 分钟。
+    needs: build
+    if: failure() && needs.build.outputs.runner_ok != 'true'
+    uses: ./.github/workflows/build-ipa.yml
+    with:
+      runs_on: macos-latest
+      bundle_id: ${{ inputs.bundle_id }}
+      skip_patches: ${{ inputs.skip_patches }}
+    secrets: inherit
