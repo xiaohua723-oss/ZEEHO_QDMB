@@ -1,11 +1,11 @@
 name: build-from-source
 
-# 说明：这层只做「调度」，实际构建逻辑在 build-ipa.yml（可复用 workflow）。
-# 原因：macos-latest 指向 M1(arm64)，GitHub 该池长期容量不足，job 常抢不到机器并报
-#   "The job was not acquired by Runner of type hosted"。
-# 对策：主 job 走 Intel 独立池（macos-15-intel，4核14GB，与 arm64 池互补），
-#       抢不到时才降级到 macos-latest(arm64) 兜底一次。
-# 注意：Intel / arm64 的差异对「编译 + 打包未签名 IPA」无影响；产物始终是 arm64 iOS 包（-sdk iphoneos）。
+# 背景：GitHub 托管 macOS runner 长期容量不足，job 排队约 15 分钟后被取消，报
+#   "The job was not acquired by Runner of type hosted even after multiple attempts"
+#   （见 github/community discussions #211885 / #212069 / #215681；#212069 确认 macos-15-intel 同样受影响）
+# 对策：不再「串行等单个池」，改为【并行抢占】——同时向 Intel 与 arm64 两个独立资源池申请机器，
+#       谁先抢到谁先构建；两个 job 产物内容等价，取任一个 artifact 都可用。
+# 说明：-sdk iphoneos 的产物始终是 arm64 iOS 包，与宿主 runner 架构无关。
 
 on:
   workflow_dispatch:
@@ -20,24 +20,28 @@ on:
         required: false
         default: false
 
+concurrency:
+  group: build-from-source-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
-    # 主通道：Intel 池。若 macos-15-intel 也排队，可换 macos-26-intel。
+    # 并行抢占 2 个真正不同的资源池（Intel / arm64），谁先分配到机器谁先构建。
+    # 注意：macos-latest 与 macos-26 是同一个 arm64 镜像，不能算第二个池，故用 macos-15。
+    # 计费：只有在机器上真正跑过的 job 才计分钟；抢不到机器的 job 被取消 = 0 分钟。
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - runner: macos-15-intel   # Intel 池（x86_64），4核14GB
+            tag: intel
+          - runner: macos-15         # arm64 池，3核7GB
+            tag: arm
     uses: ./.github/workflows/build-ipa.yml
     with:
-      runs_on: macos-15-intel
+      runs_on: ${{ matrix.runner }}
       bundle_id: ${{ inputs.bundle_id }}
       skip_patches: ${{ inputs.skip_patches }}
-    secrets: inherit
-
-  build-fallback:
-    # 兜底：仅在「主 job 没抢到 runner（一个步骤都没跑）」时才跑一次 arm64。
-    # 若主 job 真的跑过步骤（runner_ok=true）后编译失败，不重复烧 90 分钟。
-    needs: build
-    if: failure() && needs.build.outputs.runner_ok != 'true'
-    uses: ./.github/workflows/build-ipa.yml
-    with:
-      runs_on: macos-latest
-      bundle_id: ${{ inputs.bundle_id }}
-      skip_patches: ${{ inputs.skip_patches }}
+      artifact_suffix: -${{ matrix.tag }}
     secrets: inherit
