@@ -1,0 +1,270 @@
+# 极核签到面板（ZEEHO）iOS IPA 构建 —— Codemagic 配置
+#
+# 来源：.github/workflows/build-ipa.yml（GitHub Actions，macos-15）
+# 构建逻辑逐条对应原文件：
+#   brew install xcodegen → 准备资源 → xcodegen generate →
+#   编译 ZeehoPanel / ZeehoSingle → 打包（insert_dylib 注入 BackRun.dylib + ad-hoc 签名）→ 产物
+#
+# 产物（TrollStore 巨魔专用未签名 IPA）：
+#   ZeehoSignPanel.ipa   多账号版（签到面板 + 车辆 + 桌面小组件）
+#   ZeehoSinglePanel.ipa 单账号版（独立包名，可与多账号版同时安装）
+#
+# 放置位置：仓库根目录（与 ios/、repo/、desktop/ 同级）
+#
+# 用法：
+#   1. Codemagic 里选中 ZEEHO_QDMB 应用 → 本文件已在仓库根后
+#      「codemagic.yaml」页点右上角 Check for configuration files
+#   2. Start new build → workflow 选 zeeho-ipa-unsigned
+#   3. 构建完在 Artifacts 下载两个 .ipa 和 xcodebuild-tail.log
+
+workflows:
+  zeeho-ipa-unsigned:
+    name: 极核签到面板 IPA（TrollStore 未签名）
+    instance_type: mac_mini_m2
+    max_build_duration: 90
+
+    environment:
+      # 工程 deploymentTarget 为 iOS 14.0（ZeehoWidget 为 16.0 / LiveWidget 16.1）。
+      # Xcode 16.4（macOS 15.5）支持 iOS 14 部署目标，与原 workflow 的 macos-15 最接近。
+      # 必须加引号：不加引号 YAML 会解析成浮点数。
+      # 若 16.4 被下线，改成 "latest"（当前指向 27.2）。
+      xcode: "16.4"
+
+    scripts:
+      # ---------- 1. 环境自检 ----------
+      - name: 环境自检
+        script: |
+          #!/usr/bin/env bash
+          set -e
+          echo "== 构建目录 =="; pwd
+          echo "== Xcode =="; xcodebuild -version 2>/dev/null | head -2 || true
+          echo "== brew =="; brew --version 2>/dev/null | head -1 || true
+          echo "== swift =="; swift --version 2>/dev/null | head -1 || true
+          echo "== 关键文件 =="
+          for f in ios/project.yml repo/zeeho_box_enhanced.js desktop/build/icon.png ios/BackRun.dylib; do
+            [ -f "$f" ] && echo "OK  $f" || echo "缺失 $f"
+          done
+          echo "== ios 目录 =="; ls ios | head -20
+
+      # ---------- 2. 安装 XcodeGen（原 workflow: brew install xcodegen）----------
+      - name: 安装 XcodeGen
+        script: |
+          #!/usr/bin/env bash
+          set -eo pipefail
+          if command -v xcodegen >/dev/null 2>&1; then
+            echo "已预装 xcodegen"; xcodegen --version
+          else
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+            xcodegen --version
+          fi
+
+      # ---------- 3. 准备资源（原 workflow: Prepare resources）----------
+      - name: 准备资源
+        script: |
+          #!/usr/bin/env bash
+          set -eo pipefail
+          cp repo/zeeho_box_enhanced.js ios/App/Resources/zeeho_box_enhanced.js
+          sips -z 1024 1024 desktop/build/icon.png --out ios/App/Resources/Assets.xcassets/AppIcon.appiconset/icon.png
+          sips -z 168 168 desktop/build/icon.png --out ios/App/Resources/splash_icon.png
+          ls -la ios/App/Resources/zeeho_box_enhanced.js ios/App/Resources/splash_icon.png ios/App/Resources/Assets.xcassets/AppIcon.appiconset/icon.png
+
+      # ---------- 4. 生成工程并编译两个 scheme ----------
+      # 失败时把日志复制到产物目录（Codemagic 没有 if: failure() 钩子）
+      - name: 生成工程并编译（ZeehoPanel / ZeehoSingle）
+        script: |
+          #!/usr/bin/env bash
+          cd "$CM_BUILD_DIR/ios"
+          set -o pipefail
+
+          save_log() {
+            mkdir -p "$CM_BUILD_OUTPUT_DIR"
+            if [ -f xcodebuild.log ]; then
+              tail -c 300000 xcodebuild.log > "$CM_BUILD_OUTPUT_DIR/xcodebuild-tail.log" 2>/dev/null \
+                || cp xcodebuild.log "$CM_BUILD_OUTPUT_DIR/xcodebuild-tail.log"
+            fi
+          }
+
+          set +e
+          xcodegen generate 2>&1 | tee -a xcodebuild.log
+          RC=$?
+          set -e
+          if [ "$RC" -ne 0 ]; then
+            echo "错误：xcodegen generate 失败"
+            save_log
+            exit 1
+          fi
+
+          for SCHEME in ZeehoPanel ZeehoSingle; do
+#
+# 来源：.github/workflows/build-ipa.yml（GitHub Actions，macos-15）
+# 构建逻辑逐条对应原文件：
+#   brew install xcodegen → 准备资源 → xcodegen generate →
+#   编译 ZeehoPanel / ZeehoSingle → 打包（insert_dylib 注入 BackRun.dylib + ad-hoc 签名）→ 产物
+#
+# 产物（TrollStore 巨魔专用未签名 IPA）：
+#   ZeehoSignPanel.ipa   多账号版（签到面板 + 车辆 + 桌面小组件）
+#   ZeehoSinglePanel.ipa 单账号版（独立包名，可与多账号版同时安装）
+#
+# 放置位置：仓库根目录（与 ios/、repo/、desktop/ 同级）
+#
+# 用法：
+#   1. Codemagic 里选中 ZEEHO_QDMB 应用 → 本文件已在仓库根后
+#      「codemagic.yaml」页点右上角 Check for configuration files
+#   2. Start new build → workflow 选 zeeho-ipa-unsigned
+#   3. 构建完在 Artifacts 下载两个 .ipa 和 xcodebuild-tail.log
+
+workflows:
+  zeeho-ipa-unsigned:
+    name: 极核签到面板 IPA（TrollStore 未签名）
+    instance_type: mac_mini_m2
+    max_build_duration: 90
+
+    environment:
+      # 工程 deploymentTarget 为 iOS 14.0（ZeehoWidget 为 16.0 / LiveWidget 16.1）。
+      # Xcode 16.4（macOS 15.5）支持 iOS 14 部署目标，与原 workflow 的 macos-15 最接近。
+      # 必须加引号：不加引号 YAML 会解析成浮点数。
+      # 若 16.4 被下线，改成 "latest"（当前指向 27.2）。
+      xcode: "16.4"
+
+    scripts:
+      # ---------- 1. 环境自检 ----------
+      - name: 环境自检
+        script: |
+          #!/usr/bin/env bash
+          set -e
+          echo "== 构建目录 =="; pwd
+          echo "== Xcode =="; xcodebuild -version 2>/dev/null | head -2 || true
+          echo "== brew =="; brew --version 2>/dev/null | head -1 || true
+          echo "== swift =="; swift --version 2>/dev/null | head -1 || true
+          echo "== 关键文件 =="
+          for f in ios/project.yml repo/zeeho_box_enhanced.js desktop/build/icon.png ios/BackRun.dylib; do
+            [ -f "$f" ] && echo "OK  $f" || echo "缺失 $f"
+          done
+          echo "== ios 目录 =="; ls ios | head -20
+
+      # ---------- 2. 安装 XcodeGen（原 workflow: brew install xcodegen）----------
+      - name: 安装 XcodeGen
+        script: |
+          #!/usr/bin/env bash
+          set -eo pipefail
+          if command -v xcodegen >/dev/null 2>&1; then
+            echo "已预装 xcodegen"; xcodegen --version
+          else
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+            xcodegen --version
+          fi
+
+      # ---------- 3. 准备资源（原 workflow: Prepare resources）----------
+      - name: 准备资源
+        script: |
+          #!/usr/bin/env bash
+          set -eo pipefail
+          cp repo/zeeho_box_enhanced.js ios/App/Resources/zeeho_box_enhanced.js
+          sips -z 1024 1024 desktop/build/icon.png --out ios/App/Resources/Assets.xcassets/AppIcon.appiconset/icon.png
+          sips -z 168 168 desktop/build/icon.png --out ios/App/Resources/splash_icon.png
+          ls -la ios/App/Resources/zeeho_box_enhanced.js ios/App/Resources/splash_icon.png ios/App/Resources/Assets.xcassets/AppIcon.appiconset/icon.png
+
+      # ---------- 4. 生成工程并编译两个 scheme ----------
+      # 失败时把日志复制到产物目录（Codemagic 没有 if: failure() 钩子）
+      - name: 生成工程并编译（ZeehoPanel / ZeehoSingle）
+        script: |
+          #!/usr/bin/env bash
+          cd "$CM_BUILD_DIR/ios"
+          set -o pipefail
+
+          save_log() {
+            mkdir -p "$CM_BUILD_OUTPUT_DIR"
+            if [ -f xcodebuild.log ]; then
+              tail -c 300000 xcodebuild.log > "$CM_BUILD_OUTPUT_DIR/xcodebuild-tail.log" 2>/dev/null \
+                || cp xcodebuild.log "$CM_BUILD_OUTPUT_DIR/xcodebuild-tail.log"
+            fi
+          }
+
+          set +e
+          xcodegen generate 2>&1 | tee -a xcodebuild.log
+          RC=$?
+          set -e
+          if [ "$RC" -ne 0 ]; then
+            echo "错误：xcodegen generate 失败"
+            save_log
+            exit 1
+          fi
+
+          for SCHEME in ZeehoPanel ZeehoSingle; do
+            echo "========== 编译 $SCHEME =========="
+            set +e
+            xcodebuild -project ZeehoSignPanel.xcodeproj -scheme "$SCHEME" -configuration Release \
+              -sdk iphoneos -derivedDataPath build \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
+              build 2>&1 | tee -a xcodebuild.log
+            RC=$?
+            set -e
+            if [ "$RC" -ne 0 ]; then
+              echo "错误：$SCHEME 编译失败"
+              grep -nE "error:|fatal error" xcodebuild.log | tail -50 || true
+              save_log
+              exit 1
+            fi
+          done
+          save_log
+          echo "OK：两个 scheme 编译完成"
+
+      # ---------- 5. 打包 IPA（原 workflow: Package IPA）----------
+      - name: 打包 IPA
+        script: |
+          #!/usr/bin/env bash
+          set -eo pipefail
+          cd "$CM_BUILD_DIR/ios"
+
+          # 从源码编译 insert_dylib（官方 release 二进制下载地址已失效 404）
+          curl -fsSL https://raw.githubusercontent.com/Tyilo/insert_dylib/eb7278162af8fcc372e7f2946a2dee6a386b17d8/insert_dylib/main.c -o insert_dylib.c
+          clang -O2 -o insert_dylib insert_dylib.c
+
+          pack() {
+            APP=$1; OUT=$2
+            rm -rf Payload
+            mkdir Payload
+            cp -R "build/Build/Products/Release-iphoneos/$APP.app" Payload/
+            # 桌面小组件：ad-hoc 签名 Widget Extension 并嵌入 App Group 权限
+            if [ -d "Payload/$APP.app/PlugIns/ZeehoWidget.appex" ]; then
+              if [ "$APP" = "ZeehoPanel" ]; then
+                ENT="Widget/ZeehoWidget.entitlements"
+              else
+                ENT="Widget/ZeehoWidgetSingle.entitlements"
+              fi
+              codesign --force --sign - --entitlements "$ENT" "Payload/$APP.app/PlugIns/ZeehoWidget.appex"
+            fi
+            # 实时活动扩展同样必须签名，否则系统不加载
+            if [ -d "Payload/$APP.app/PlugIns/ZeehoLiveWidget.appex" ]; then
+              if [ "$APP" = "ZeehoPanel" ]; then
+                LENT="Widget/ZeehoWidget.entitlements"
+              else
+                LENT="Widget/ZeehoWidgetSingle.entitlements"
+              fi
+              codesign --force --sign - --entitlements "$LENT" "Payload/$APP.app/PlugIns/ZeehoLiveWidget.appex"
+            fi
+            # 注入 BackRun dylib（后台常驻增强）
+            mkdir -p "Payload/$APP.app/Frameworks"
+            cp BackRun.dylib "Payload/$APP.app/Frameworks/BackRun.dylib"
+            ./insert_dylib --all-yes --inplace --strip-codesig @rpath/BackRun.dylib "Payload/$APP.app/$APP"
+            codesign --force --sign - "Payload/$APP.app/Frameworks/BackRun.dylib" 2>/dev/null || true
+            if [ "$APP" = "ZeehoPanel" ]; then
+              codesign --force --sign - --entitlements App/ZeehoPanel.entitlements "Payload/$APP.app/$APP"
+            else
+              codesign --force --sign - --entitlements App/ZeehoSingle.entitlements "Payload/$APP.app/$APP"
+            fi
+            ls -la "Payload/$APP.app/Frameworks/"
+            zip -qry "$OUT" Payload
+            ls -la "$OUT"
+          }
+
+          pack ZeehoPanel ../ZeehoSignPanel.ipa
+          pack ZeehoSingle ../ZeehoSinglePanel.ipa
+
+          mkdir -p "$CM_BUILD_OUTPUT_DIR"
+          cp -f ../ZeehoSignPanel.ipa ../ZeehoSinglePanel.ipa "$CM_BUILD_OUTPUT_DIR/"
+          ls -lh "$CM_BUILD_OUTPUT_DIR"
+
+    artifacts:
+      - $CM_BUILD_OUTPUT_DIR/*.ipa
+      - $CM_BUILD_OUTPUT_DIR/xcodebuild-tail.log
